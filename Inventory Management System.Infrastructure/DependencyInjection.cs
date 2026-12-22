@@ -41,7 +41,10 @@ public static class DependencyInjection
 
         services.Configure<JwtOptions>(options =>
             configuration.GetSection(JwtOptions.SectionName).Bind(options));
+        services.Configure<SmtpOptions>(options =>
+            configuration.GetSection(SmtpOptions.SectionName).Bind(options));
         services.AddScoped<Inventory_Management_System.Application.Authentication.ITokenService, TokenService>();
+        services.AddScoped<Inventory_Management_System.Application.Authentication.IEmailSender, SmtpEmailSender>();
 
         return services;
     }

@@ -16,6 +16,7 @@ public sealed class ProductConfiguration : IEntityTypeConfiguration<Product>
         builder.Property(product => product.Supplier).HasMaxLength(200);
         builder.Property(product => product.CreatedAt).IsRequired();
         builder.Property(product => product.UpdatedAt).IsRequired();
+        builder.Property(product => product.IsArchived).IsRequired();
         builder.Property(product => product.RowVersion).IsRowVersion();
 
         builder.HasOne(product => product.Category)

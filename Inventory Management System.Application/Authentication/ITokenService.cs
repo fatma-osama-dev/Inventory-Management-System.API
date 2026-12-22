@@ -12,4 +12,6 @@ public interface ITokenService
     Task<(string AccessToken, string RefreshToken)> RefreshAsync(
         string refreshToken,
         CancellationToken cancellationToken = default);
+
+    Task RevokeAsync(int userId, string? refreshToken = null, CancellationToken cancellationToken = default);
 }

@@ -74,6 +74,20 @@ public sealed class TokenService(
         return issued;
     }
 
+    public async Task RevokeAsync(int userId, string? refreshToken = null, CancellationToken cancellationToken = default)
+    {
+        var query = dbContext.RefreshTokens.Where(token => token.UserId == userId && token.RevokedAtUtc == null);
+        if (!string.IsNullOrWhiteSpace(refreshToken))
+        {
+            var hash = Hash(refreshToken);
+            query = query.Where(token => token.TokenHash == hash);
+        }
+
+        await query.ExecuteUpdateAsync(
+            setters => setters.SetProperty(token => token.RevokedAtUtc, DateTime.UtcNow),
+            cancellationToken);
+    }
+
     private string CreateAccessToken(int userId, string username, IReadOnlyCollection<string> roles, DateTime now)
     {
         var claims = new List<Claim>

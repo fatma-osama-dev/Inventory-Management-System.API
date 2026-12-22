@@ -1,8 +1,13 @@
 using Inventory_Management_System.Application.Authentication;
 using Inventory_Management_System.Infrastructure.Identity;
+using Inventory_Management_System.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.EntityFrameworkCore;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace Inventory_Management_System.API.Controllers;
 
@@ -10,7 +15,9 @@ namespace Inventory_Management_System.API.Controllers;
 [Route("api/v1/auth")]
 public sealed class AuthController(
     UserManager<ApplicationUser> userManager,
-    ITokenService tokenService) : ControllerBase
+    ITokenService tokenService,
+    IEmailSender emailSender,
+    ApplicationDbContext db) : ControllerBase
 {
     private const string RefreshCookieName = "ims_refresh_token";
 
@@ -18,6 +25,7 @@ public sealed class AuthController(
     [HttpPost("register")]
     public async Task<IActionResult> Register(RegisterRequest request, CancellationToken cancellationToken)
     {
+        if (!HasFourUniqueCharacters(request.Password)) return BadRequest(new { message = "Password must contain at least four unique characters." });
         var user = new ApplicationUser
         {
             UserName = request.Username.Trim(),
@@ -53,6 +61,7 @@ public sealed class AuthController(
 
     [AllowAnonymous]
     [HttpPost("login")]
+    [EnableRateLimiting("auth")]
     public async Task<IActionResult> Login(LoginRequest request, CancellationToken cancellationToken)
     {
         var user = await userManager.FindByNameAsync(request.Username.Trim());
@@ -82,6 +91,7 @@ public sealed class AuthController(
 
     [AllowAnonymous]
     [HttpPost("refresh")]
+    [EnableRateLimiting("auth")]
     public async Task<IActionResult> Refresh(CancellationToken cancellationToken)
     {
         if (!Request.Cookies.TryGetValue(RefreshCookieName, out var refreshToken))
@@ -104,8 +114,13 @@ public sealed class AuthController(
 
     [Authorize]
     [HttpPost("logout")]
-    public IActionResult Logout()
+    public async Task<IActionResult> Logout(CancellationToken cancellationToken)
     {
+        if (User.Identity?.IsAuthenticated == true && int.TryParse(User.FindFirst("sub")?.Value, out var userId))
+        {
+            Request.Cookies.TryGetValue(RefreshCookieName, out var refreshToken);
+            await tokenService.RevokeAsync(userId, refreshToken, cancellationToken);
+        }
         Response.Cookies.Delete(RefreshCookieName, new CookieOptions
         {
             HttpOnly = true,
@@ -115,6 +130,78 @@ public sealed class AuthController(
         });
         return NoContent();
     }
+
+    [AllowAnonymous]
+    [EnableRateLimiting("auth")]
+    [HttpPost("forgot-password")]
+    public async Task<IActionResult> ForgotPassword(ForgotPasswordRequest request, CancellationToken cancellationToken)
+    {
+        var user = await userManager.FindByEmailAsync(request.Email.Trim());
+        if (user is not null)
+        {
+            var recent = await db.PasswordResetOtps.AnyAsync(otp => otp.UserId == user.Id && otp.CreatedAtUtc >= DateTime.UtcNow.AddSeconds(-60) && otp.ConsumedAtUtc == null, cancellationToken);
+            if (!recent)
+            {
+                var otp = RandomNumberGenerator.GetInt32(100000, 1000000).ToString();
+                db.PasswordResetOtps.Add(new PasswordResetOtp
+                {
+                    UserId = user.Id,
+                    OtpHash = Hash(otp),
+                    CreatedAtUtc = DateTime.UtcNow,
+                    ExpiresAtUtc = DateTime.UtcNow.AddMinutes(10)
+                });
+                await db.SaveChangesAsync(cancellationToken);
+                await emailSender.SendAsync(user.Email!, "IMS password reset code", $"Your password reset code is {otp}.", cancellationToken);
+            }
+        }
+        return Accepted();
+    }
+
+    [AllowAnonymous]
+    [EnableRateLimiting("auth")]
+    [HttpPost("reset-password")]
+    public async Task<IActionResult> ResetPassword(ResetPasswordRequest request, CancellationToken cancellationToken)
+    {
+        if (!HasFourUniqueCharacters(request.NewPassword)) return BadRequest(new { message = "Password must contain at least four unique characters." });
+        var user = await userManager.FindByEmailAsync(request.Email.Trim());
+        if (user is null) return BadRequest(new { message = "The reset request is invalid." });
+        var record = await db.PasswordResetOtps.Where(otp => otp.UserId == user.Id && otp.ConsumedAtUtc == null).OrderByDescending(otp => otp.CreatedAtUtc).FirstOrDefaultAsync(cancellationToken);
+        if (record is null || record.ExpiresAtUtc <= DateTime.UtcNow || record.FailedAttempts >= 5) return BadRequest(new { message = "The reset request is invalid." });
+        if (!CryptographicOperations.FixedTimeEquals(Convert.FromHexString(record.OtpHash), Convert.FromHexString(Hash(request.Otp))))
+        {
+            record.FailedAttempts++;
+            await db.SaveChangesAsync(cancellationToken);
+            return BadRequest(new { message = "The reset request is invalid." });
+        }
+        var resetToken = await userManager.GeneratePasswordResetTokenAsync(user);
+        var result = await userManager.ResetPasswordAsync(user, resetToken, request.NewPassword);
+        if (!result.Succeeded) return BadRequest(result.Errors);
+        record.ConsumedAtUtc = DateTime.UtcNow;
+        await db.SaveChangesAsync(cancellationToken);
+        await tokenService.RevokeAsync(user.Id, cancellationToken: cancellationToken);
+        return NoContent();
+    }
+
+    [Authorize]
+    [HttpPost("change-password")]
+    public async Task<IActionResult> ChangePassword(ChangePasswordRequest request, CancellationToken cancellationToken)
+    {
+        if (!HasFourUniqueCharacters(request.NewPassword)) return BadRequest(new { message = "Password must contain at least four unique characters." });
+        var user = await userManager.GetUserAsync(User);
+        if (user is null) return Unauthorized();
+        var result = await userManager.ChangePasswordAsync(user, request.CurrentPassword, request.NewPassword);
+        if (!result.Succeeded) return BadRequest(result.Errors);
+        await tokenService.RevokeAsync(user.Id, cancellationToken: cancellationToken);
+        return NoContent();
+    }
+
+    [AllowAnonymous]
+    [HttpGet("google")]
+    public IActionResult Google() => Problem("Google OAuth credentials and callback configuration are not configured.", statusCode: StatusCodes.Status503ServiceUnavailable);
+
+    [AllowAnonymous]
+    [HttpGet("google/callback")]
+    public IActionResult GoogleCallback() => Problem("Google OAuth credentials and callback configuration are not configured.", statusCode: StatusCodes.Status503ServiceUnavailable);
 
     private void SetRefreshCookie(string refreshToken)
     {
@@ -130,4 +217,10 @@ public sealed class AuthController(
 
     public sealed record RegisterRequest(string Username, string Email, string Password);
     public sealed record LoginRequest(string Username, string Password);
+    public sealed record ForgotPasswordRequest(string Email);
+    public sealed record ResetPasswordRequest(string Email, string Otp, string NewPassword);
+    public sealed record ChangePasswordRequest(string CurrentPassword, string NewPassword);
+
+    private static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+    private static bool HasFourUniqueCharacters(string value) => value.Distinct().Count() >= 4;
 }

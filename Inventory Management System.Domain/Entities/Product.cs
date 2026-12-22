@@ -12,6 +12,7 @@ public class Product
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
     public byte[] RowVersion { get; set; } = [];
+    public bool IsArchived { get; set; }
 
     public Category Category { get; set; } = null!;
     public ICollection<Transaction> Transactions { get; set; } = new List<Transaction>();
