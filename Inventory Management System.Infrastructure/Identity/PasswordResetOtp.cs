@@ -8,6 +8,8 @@ public sealed class PasswordResetOtp
     public DateTime ExpiresAtUtc { get; set; }
     public DateTime? ConsumedAtUtc { get; set; }
     public int FailedAttempts { get; set; }
+    public string? ResetTokenHash { get; set; }
+    public DateTime? ResetTokenExpiresAtUtc { get; set; }
     public DateTime CreatedAtUtc { get; set; }
     public ApplicationUser User { get; set; } = null!;
 }

@@ -12,6 +12,26 @@ public sealed class RegisterValidator : AbstractValidator<AuthController.Registe
         RuleFor(request => request.Password).NotEmpty().MinimumLength(8)
             .Matches("[A-Z]").Matches("[a-z]").Matches("[0-9]").Matches("[^a-zA-Z0-9]");
     }
+
+public sealed class VerifyResetOtpValidator : AbstractValidator<AuthController.VerifyResetOtpRequest>
+{
+    public VerifyResetOtpValidator()
+    {
+        RuleFor(request => request.Email).NotEmpty().EmailAddress().MaximumLength(256);
+        RuleFor(request => request.Otp).NotEmpty().Matches("^\\d{6}$");
+    }
+}
+
+public sealed class ResetPasswordValidator : AbstractValidator<AuthController.ResetPasswordRequest>
+{
+    public ResetPasswordValidator()
+    {
+        RuleFor(request => request.Email).NotEmpty().EmailAddress().MaximumLength(256);
+        RuleFor(request => request.ResetToken).NotEmpty();
+        RuleFor(request => request.NewPassword).NotEmpty().MinimumLength(8)
+            .Matches("[A-Z]").Matches("[a-z]").Matches("[0-9]").Matches("[^a-zA-Z0-9]");
+    }
+}
 }
 
 public sealed class CategoryRequestValidator : AbstractValidator<CategoriesController.CategoryRequest>

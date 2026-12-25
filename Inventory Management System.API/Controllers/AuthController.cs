@@ -159,6 +159,39 @@ public sealed class AuthController(
 
     [AllowAnonymous]
     [EnableRateLimiting("auth")]
+    [HttpPost("verify-reset-otp")]
+    public async Task<IActionResult> VerifyResetOtp(VerifyResetOtpRequest request, CancellationToken cancellationToken)
+    {
+        var user = await userManager.FindByEmailAsync(request.Email.Trim());
+        var record = user is null
+            ? null
+            : await db.PasswordResetOtps
+                .Where(otp => otp.UserId == user.Id && otp.ConsumedAtUtc == null)
+                .OrderByDescending(otp => otp.CreatedAtUtc)
+                .FirstOrDefaultAsync(cancellationToken);
+        var now = DateTime.UtcNow;
+        if (record is null || record.ExpiresAtUtc <= now || record.FailedAttempts >= 5)
+        {
+            return BadRequest(new { message = "The reset request is invalid." });
+        }
+
+        if (!CryptographicOperations.FixedTimeEquals(Convert.FromHexString(record.OtpHash), Convert.FromHexString(Hash(request.Otp))))
+        {
+            record.FailedAttempts++;
+            await db.SaveChangesAsync(cancellationToken);
+            return BadRequest(new { message = "The reset request is invalid." });
+        }
+
+        var resetToken = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+        record.ResetTokenHash = Hash(resetToken);
+        record.ResetTokenExpiresAtUtc = now.AddMinutes(10);
+        await db.SaveChangesAsync(cancellationToken);
+
+        return Ok(new { resetToken, expiresInSeconds = 600 });
+    }
+
+    [AllowAnonymous]
+    [EnableRateLimiting("auth")]
     [HttpPost("reset-password")]
     public async Task<IActionResult> ResetPassword(ResetPasswordRequest request, CancellationToken cancellationToken)
     {
@@ -166,17 +199,15 @@ public sealed class AuthController(
         var user = await userManager.FindByEmailAsync(request.Email.Trim());
         if (user is null) return BadRequest(new { message = "The reset request is invalid." });
         var record = await db.PasswordResetOtps.Where(otp => otp.UserId == user.Id && otp.ConsumedAtUtc == null).OrderByDescending(otp => otp.CreatedAtUtc).FirstOrDefaultAsync(cancellationToken);
-        if (record is null || record.ExpiresAtUtc <= DateTime.UtcNow || record.FailedAttempts >= 5) return BadRequest(new { message = "The reset request is invalid." });
-        if (!CryptographicOperations.FixedTimeEquals(Convert.FromHexString(record.OtpHash), Convert.FromHexString(Hash(request.Otp))))
-        {
-            record.FailedAttempts++;
-            await db.SaveChangesAsync(cancellationToken);
-            return BadRequest(new { message = "The reset request is invalid." });
-        }
+        var now = DateTime.UtcNow;
+        if (record is null || record.ExpiresAtUtc <= now || record.FailedAttempts >= 5 || record.ResetTokenExpiresAtUtc is null || record.ResetTokenExpiresAtUtc <= now || string.IsNullOrEmpty(record.ResetTokenHash)) return BadRequest(new { message = "The reset request is invalid." });
+        if (!CryptographicOperations.FixedTimeEquals(Convert.FromHexString(record.ResetTokenHash), Convert.FromHexString(Hash(request.ResetToken)))) return BadRequest(new { message = "The reset request is invalid." });
         var resetToken = await userManager.GeneratePasswordResetTokenAsync(user);
         var result = await userManager.ResetPasswordAsync(user, resetToken, request.NewPassword);
         if (!result.Succeeded) return BadRequest(result.Errors);
         record.ConsumedAtUtc = DateTime.UtcNow;
+        record.ResetTokenHash = null;
+        record.ResetTokenExpiresAtUtc = null;
         await db.SaveChangesAsync(cancellationToken);
         await tokenService.RevokeAsync(user.Id, cancellationToken: cancellationToken);
         return NoContent();
@@ -218,7 +249,8 @@ public sealed class AuthController(
     public sealed record RegisterRequest(string Username, string Email, string Password);
     public sealed record LoginRequest(string Username, string Password);
     public sealed record ForgotPasswordRequest(string Email);
-    public sealed record ResetPasswordRequest(string Email, string Otp, string NewPassword);
+    public sealed record VerifyResetOtpRequest(string Email, string Otp);
+    public sealed record ResetPasswordRequest(string Email, string ResetToken, string NewPassword);
     public sealed record ChangePasswordRequest(string CurrentPassword, string NewPassword);
 
     private static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));

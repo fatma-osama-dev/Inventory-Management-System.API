@@ -11,6 +11,7 @@ public sealed class PasswordResetOtpConfiguration : IEntityTypeConfiguration<Pas
         builder.ToTable("PasswordResetOtps");
         builder.HasKey(otp => otp.Id);
         builder.Property(otp => otp.OtpHash).HasMaxLength(128).IsRequired();
+        builder.Property(otp => otp.ResetTokenHash).HasMaxLength(128);
         builder.HasIndex(otp => new { otp.UserId, otp.CreatedAtUtc });
         builder.HasOne(otp => otp.User)
             .WithMany()
